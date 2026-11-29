@@ -627,6 +627,82 @@ def cmd_folders(a):
         print("  не загружено в OneDrive:", e)
 
 
+def cmd_clean(a):
+    """Remove from OneDrive what the ERP itself wrote during the tests: files and folders created by the app's own
+    identity (people's files are never touched). Folders Templates and Launch, and the containers Server 20YY, the two
+    invoice registers and _Cancelled, stay. OneDrive keeps deleted items in its recycle bin for 93 days."""
+    if not sharepoint.enabled():
+        raise SystemExit("Нет настроек Microsoft 365 (.env)")
+    g = sharepoint.graph()
+    app_id = (cfg.ms_client_id or "").lower()
+    who: Counter = Counter()
+
+    def by_app(it) -> bool:
+        cb = it.get("createdBy") or {}
+        app = (cb.get("application") or {})
+        who[("приложение: " + str(app.get("displayName") or app.get("id"))) if app else ("человек: " + str((cb.get("user") or {}).get("displayName")))] += 1
+        return str(app.get("id", "")).lower() == app_id or (a.app_name and a.app_name.lower() in str(app.get("displayName", "")).lower())
+
+    kept = []
+
+    def walk(it, path):
+        """(items to delete, whether something here has to stay)"""
+        here = f"{path}/{it['name']}"
+        if "folder" not in it:
+            if by_app(it):
+                return [(it, here)], False
+            kept.append(here)
+            return [], True
+        dele, stay = [], False
+        for c in g.children(it["id"]):
+            d, st = walk(c, here)
+            dele += d
+            stay = stay or st
+        if by_app(it) and not stay:
+            return [(it, here)], False  # the whole folder goes, not its files one by one
+        return dele, True
+
+    root = g.item(cfg.ms_root)
+    if not root:
+        raise SystemExit(f"Папка {cfg.ms_root} не найдена")
+    boxes = {"Incoming Invoice Register", "Outgoing Invoice Register", sharepoint.CANCELLED}
+    todo, untouched = [], []
+    for top in g.children(root["id"]):
+        n = top["name"]
+        if "folder" in top and (n in boxes or re.fullmatch(r"Server 20\d\d", n)):
+            for c in g.children(top["id"]):
+                d, _ = walk(c, f"{cfg.ms_root}/{n}")
+                todo += d
+        else:
+            untouched.append(n)
+    print("Кто создал найденные элементы:", dict(who))
+    print(f"К удалению (создано приложением ERP): {len(todo)}; остаётся, потому что создано людьми или лежит рядом с их файлами: {len(kept)}")
+    print("Не затрагивается вообще:", ", ".join(untouched) or "—")
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Удалить"
+    ws.append(["Путь", "Тип", "Создано", "Размер, байт"])
+    for it, path in todo:
+        ws.append([path, "папка" if "folder" in it else "файл", it.get("createdDateTime"), it.get("size")])
+    w2 = wb.create_sheet("Остаётся (создано людьми)")
+    w2.append(["Путь"])
+    for k in kept:
+        w2.append([k])
+    ws.column_dimensions["A"].width = 120
+    wb.save(a.out)
+    print("Список:", a.out)
+    for it, path in todo[:25]:
+        print("  ", "папка" if "folder" in it else "файл ", path)
+    if not a.apply:
+        print("\nСухой прогон: ничего не удалено. Проверьте список и повторите с --apply --expect", len(todo))
+        return
+    if a.expect != len(todo):
+        raise SystemExit(f"Список изменился: сейчас {len(todo)}, вы подтвердили {a.expect}. Ничего не удалено — посмотрите список заново.")
+    for it, path in todo:
+        g.call("DELETE", f"/drives/{g.drive()}/items/{it['id']}")
+    print(f"Удалено: {len(todo)} (в корзине OneDrive, восстановить можно 93 дня)")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -649,6 +725,12 @@ def main():
     s.add_argument("--rename", action="store_true")
     s.add_argument("--out", default="/tmp/launch-folders.xlsx")
     s.set_defaults(fn=cmd_folders)
+    s = sub.add_parser("clean-onedrive")
+    s.add_argument("--apply", action="store_true")
+    s.add_argument("--expect", type=int, help="сколько элементов вы видели в сухом прогоне; без совпадения удаление не начнётся")
+    s.add_argument("--app-name", help="имя приложения ERP в Microsoft 365, если по id опознать не удалось")
+    s.add_argument("--out", default="/tmp/launch-onedrive-clean.xlsx")
+    s.set_defaults(fn=cmd_clean)
     a = ap.parse_args()
     a.fn(a)
 

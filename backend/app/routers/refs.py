@@ -1,10 +1,12 @@
+import datetime as dt
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..calc import DEFAULTS, Context, get_setting, snapshot_month
 from ..db import get_db
-from ..models import (Client, Country, FinalClient, FxRate, Inspector, Job, MonthClose, PaymentMethod, Request, SalesInvoice,
+from ..models import (Client, Country, FinalClient, FxRate, Inspector, Job, JobLine, MonthClose, PaymentMethod, Request, SalesInvoice,
                       Setting, User, Vendor)
 from ..security import decrypt, encrypt, need
 from .crud import make_crud, to_dict
@@ -74,8 +76,52 @@ def months(db: Session = Depends(get_db), _=Depends(need("read"))):
             for m in db.scalars(select(MonthClose).order_by(MonthClose.month.desc()))]
 
 
+def _precheck(db: Session, month: str) -> dict:
+    """What the administrator looks at before confirming the closing of a month."""
+    ctx = Context(db)
+    lines = [l for l in db.scalars(select(JobLine).where(JobLine.month == month, JobLine.deleted.is_(False)))
+             if not l.job.deleted]
+    items = []
+    cur = sorted({l.currency for l in lines if l.currency != "INR"} | {(l.inspector_currency or l.currency) for l in lines if (l.inspector_currency or l.currency) != "INR"})
+    missing = [c for c in cur if (month, c) not in ctx.rates]
+    items.append({"key": "fx", "ok": not missing, "text": ("Курсы месяца внесены: " + ", ".join(f"{c} {ctx.rates[(month, c)]:.4f}" for c in cur)) if not missing
+                  else "Нет курса за месяц: " + ", ".join(missing) + " (посчитано по курсу прошлого месяца) — «Справочники → Курсы»"})
+    clients = sorted({l.job.client.name for l in lines if not l.job.client.is_indian and not l.job.client.wht})
+    items.append({"key": "indian", "ok": None, "text": "Клиенты без отметки «Клиент из Индии» (GST и TDS для них не считаются): " + (", ".join(clients) or "нет") +
+                  " — проверьте, что это верно"})
+    bad = sorted({l.job.job_number for l in lines if not l.inspector_id or not l.client_rate or
+                  (not l.no_subcontractor and not l.inspector_rate and not l.overtime_inspector)})
+    items.append({"key": "complete", "ok": not bad, "text": "Все работы месяца заполнены полностью" if not bad else f"Не заполнены ({len(bad)}): " + ", ".join(bad[:12]) + (" …" if len(bad) > 12 else "")})
+    open_ = sorted({l.job.job_number for l in lines if l.job.status != "Завершен"})
+    items.append({"key": "open", "ok": None, "text": f"Работ «В работе» или «Пауза»: {len(open_)}" + (" — " + ", ".join(open_[:10]) + (" …" if len(open_) > 10 else "") if open_ else "")})
+    req = db.get(Setting, f"closereq:{month}")
+    who = None
+    if req:
+        uid = req.value.split("|")[0]
+        u = db.get(User, int(uid)) if uid.isdigit() else None
+        who = {"by": u.initials if u else None, "at": req.value.split("|")[1] if "|" in req.value else None}
+    return {"month": month, "lines": len(lines), "items": items, "requested": who, "closed": bool(db.get(MonthClose, month))}
+
+
+@r.get("/months/{month}/precheck")
+def precheck(month: str, db: Session = Depends(get_db), _=Depends(need("close_month"))):
+    return _precheck(db, month)
+
+
+@r.post("/months/{month}/close-request")
+def close_request(month: str, db: Session = Depends(get_db), user: User = Depends(need("close_month"))):
+    """The accountant says the month is ready; the administrator confirms the closing."""
+    if db.get(MonthClose, month):
+        raise HTTPException(400, "Месяц уже закрыт")
+    row = db.get(Setting, f"closereq:{month}") or Setting(key=f"closereq:{month}", value="")
+    row.value = f"{user.id}|{dt.datetime.now(dt.timezone.utc).isoformat(timespec='minutes')}"
+    db.add(row)
+    db.commit()
+    return _precheck(db, month)
+
+
 @r.post("/months/{month}/close")
-def close_month(month: str, db: Session = Depends(get_db), user: User = Depends(need("close_month"))):
+def close_month(month: str, db: Session = Depends(get_db), user: User = Depends(need("users"))):  # administrator only
     if db.get(MonthClose, month):
         raise HTTPException(400, "Месяц уже закрыт")
     ctx = Context(db)
@@ -85,6 +131,9 @@ def close_month(month: str, db: Session = Depends(get_db), user: User = Depends(
         db.rollback()
         raise HTTPException(400, str(e))
     db.add(MonthClose(month=month, closed_by=user.id))
+    req = db.get(Setting, f"closereq:{month}")
+    if req:
+        db.delete(req)
     db.commit()
     return {"month": month, "lines_frozen": n}
 

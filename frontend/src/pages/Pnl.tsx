@@ -28,6 +28,26 @@ export default function Pnl() {
   const provisional = rows.some((r) => r.calc.fx_provisional && r.currency !== "INR");
   const f = (inr: number | null | undefined) => fmt(inr, month);
 
+  const [pre, setPre] = useState<any>(null);
+  const openCheck = async () => {
+    setErr(null);
+    try {
+      setPre(await api.get(`/months/${month}/precheck`));
+      setSure(true);
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  };
+  const request = async () => {
+    setErr(null);
+    try {
+      setPre(await api.post(`/months/${month}/close-request`));
+      setToast("Администратору отправлено: месяц готов к закрытию");
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  };
+
   const close = async () => {
     setErr(null);
     try {
@@ -83,12 +103,24 @@ export default function Pnl() {
           <CurrencySwitch />
           <button className="btn ghost" onClick={csv}>Excel (CSV)</button>
           {closed ? <span className="pill ok">Закрыт {closed.closed_by}</span> : can("close_month") && (
-            sure ? <><button className="btn danger" onClick={close}>Закрыть {monthLabel(month)}</button><button className="btn ghost" onClick={() => setSure(false)}>Отмена</button></>
-              : <button className="btn" onClick={() => setSure(true)}>Закрыть месяц</button>
+            sure ? <button className="btn ghost" onClick={() => setSure(false)}>Скрыть проверку</button>
+              : <button className="btn" onClick={openCheck}>{can("users") ? "Закрыть месяц…" : "Подготовить к закрытию…"}</button>
           )}
         </div>
       </header>
-      {sure && <div className="banner soft">После закрытия курс и ставки налогов фиксируются, строки месяца нельзя менять. Перед закрытием внесите курс RBI на последний день месяца в «Справочники → Курсы».</div>}
+      {sure && pre && !closed && (
+        <div className="banner soft">
+          <b>Проверка перед закрытием {monthLabel(month)}</b> — строк в месяце: {pre.lines}. После закрытия курс и ставки налогов фиксируются, строки месяца нельзя менять
+          без отметки «изменён после закрытия».
+          <ul className="precheck">
+            {pre.items.map((i: any) => <li key={i.key} className={i.ok === false ? "bad" : i.ok ? "ok" : ""}>{i.ok === false ? "✗ " : i.ok ? "✓ " : "• "}{i.text}</li>)}
+          </ul>
+          {pre.requested && <p>Бухгалтер {pre.requested.by} отметил месяц как готовый к закрытию{pre.requested.at ? ` (${pre.requested.at.replace("T", " ").slice(0, 16)} UTC)` : ""}.</p>}
+          {can("users")
+            ? <div className="form-actions"><button className="btn danger" onClick={close}>Подтвердить закрытие {monthLabel(month)}</button></div>
+            : <div className="form-actions"><span className="dirty-note">Закрывает администратор</span><button className="btn primary" onClick={request}>{pre.requested ? "Отправить ещё раз" : "Месяц готов — сообщить администратору"}</button></div>}
+        </div>
+      )}
       {provisional && !closed && <div className="banner soft">Курс за этот месяц ещё не внесён — цифры посчитаны по курсу прошлого месяца.</div>}
       {missing(month) && <div className="banner soft">Нет курса {cur} к INR за этот месяц — суммы в {cur} не показаны. Внесите курс в «Справочники → Курсы».</div>}
       <ErrorLine error={err || error} />

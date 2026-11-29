@@ -711,3 +711,8 @@ tr.incomplete:hover > td { background: rgba(239, 68, 68, 0.24) !important; }
 [data-theme="light"] .pill.bad-pill { color: #b91c1c; }
 [data-theme="light"] tr.incomplete > td { background: rgba(239, 68, 68, 0.1) !important; }
 .assign-vendor { font-weight: 400; color: var(--muted, #94a3b8); }
+
+.precheck { margin: 8px 0 4px 0; padding-left: 4px; list-style: none; }
+.precheck li { margin: 3px 0; }
+.precheck li.bad { color: #f87171; }
+.precheck li.ok { color: #4ade80; }
