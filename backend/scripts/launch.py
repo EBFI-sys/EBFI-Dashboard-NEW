@@ -590,7 +590,7 @@ def cmd_folders(a):
             summary[state] += 1
             rows.append([j.job_number, state, "; ".join(h["name"] for h in hit), std])
             if a.apply and state in ("нет папки клиента", "нет папки работы", "название отличается", "совпадает") and len(hit) <= 1:
-                if state == "название отличается" and a.rename:
+                if state == "название отличается" and a.rename and j.job_number not in (a.skip or []):
                     g.update(hit[0]["id"], name=std)
                     j.sp_folder_id = None  # re-linked below under its new name
                 files.ensure_job_folder(db, j)
@@ -732,6 +732,7 @@ def main():
     s = sub.add_parser("folders")
     s.add_argument("--apply", action="store_true")
     s.add_argument("--rename", action="store_true")
+    s.add_argument("--skip", nargs="*", help="номера работ, чьи папки при --rename оставить с прежним названием (они только привяжутся)")
     s.add_argument("--out", default="/tmp/launch-folders.xlsx")
     s.set_defaults(fn=cmd_folders)
     s = sub.add_parser("clean-onedrive")

@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from . import sharepoint as sp
 from .dates import format_dates, parse_dates
-from .models import Client, Inspector, InspectorInvoice, Job, SalesInvoice, Setting
+from .models import Client, Inspector, InspectorInvoice, Job, SalesInvoice, Setting, User
 
 log = logging.getLogger("ebfi.files")
 NUM = re.compile(r"^(\d{2})\.(\d{2})-(\d{1,4})$")
@@ -18,14 +18,16 @@ def _first_name(name: str | None) -> str:
 
 
 def job_folder_name(job: Job, db: Session) -> str:
-    """«26.29-43 Swaminath Germany 17,18,19,20.11.2026», like the folders the team already makes by hand."""
+    """«26.29-43 - Л - Swaminath - Germany - 17,18,19,20.11.2026»: number, coordinator (the «Чья» initials of the job's owner),
+    inspector(s), country, dates. Empty parts are left out."""
     lines = [l for l in job.lines if not l.deleted]
     ids = list(dict.fromkeys(l.inspector_id for l in lines if l.inspector_id))
     names = {i.id: i.name for i in db.scalars(select(Inspector).where(Inspector.id.in_(ids)))} if ids else {}
     who = " & ".join(_first_name(names.get(i)) for i in ids if names.get(i))
+    owner = db.get(User, job.owner_id) if job.owner_id else None
     dates = sorted({d for l in lines for d in parse_dates(l.dates_text, l.month)})
     when = format_dates(dates) if dates else ""
-    return sp.clean(" ".join(x for x in (job.job_number, who, job.country or "", when) if x))
+    return sp.clean(" - ".join(x for x in (job.job_number, (owner.initials or "") if owner else "", who, job.country or "", when) if x))
 
 
 def _client_folder(g: "sp.Graph", job: Job, db: Session) -> dict:
