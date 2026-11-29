@@ -1,6 +1,8 @@
 """Directory of clients: look at it, and merge duplicates into one client without losing anything.
 
   python -m scripts.clients list [--like BV "TUV Rheinland"]
+  python -m scripts.clients remove --name "BV India" [--apply]
+  python -m scripts.clients set-code --name "BV Italia" --code 36 [--apply] [--force]
   python -m scripts.clients merge --into "TUV Rheinland India" --from "TUV Rheinland" "TUV Rheinland LT" [--code 19] [--apply]
 
 merge moves every reference (work in the Табель, requests, outgoing invoices, credit notes, anything else that points
@@ -131,12 +133,57 @@ def cmd_merge(a):
         print("Не забудьте: шаблон счёта и флаги «Клиент из Индии» / WHT проверьте у «" + keep.name + "».")
 
 
+def cmd_remove(a):
+    with SessionLocal() as db:
+        c = find(db, a.name)
+        u = usage(db, c.id)
+        show(c, u)
+        if u:
+            raise SystemExit("Клиент используется, убрать его нельзя. Объедините его с другим: python -m scripts.clients merge")
+        c.name = f"{c.name} [удалён]"[:120]
+        c.deleted = True
+        if not a.apply:
+            db.rollback()
+            print("\nСухой прогон: ничего не изменено. Повторите с --apply.")
+            return
+        db.commit()
+        print(f"\nГОТОВО: «{a.name}» убран из справочника.")
+
+
+def cmd_setcode(a):
+    with SessionLocal() as db:
+        c = find(db, a.name)
+        others = [o for o in db.scalars(select(Client).where(Client.job_code == a.code, Client.deleted.is_(False), Client.id != c.id))]
+        print(f"«{c.name}»: код {c.job_code or '—'} -> {a.code}")
+        if others:
+            print("  Этот код уже у: " + ", ".join(o.name for o in others))
+            if not a.force:
+                raise SystemExit("Код занят. Если так и задумано (как у BV, один код на несколько клиентов), добавьте --force.")
+        c.job_code = a.code
+        if not a.apply:
+            db.rollback()
+            print("\nСухой прогон: ничего не изменено. Повторите с --apply.")
+            return
+        db.commit()
+        print(f"\nГОТОВО. Номера работ клиента пойдут как 26.{a.code}-NN, папка на сервере создастся при первой работе.")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("list")
     s.add_argument("--like", nargs="*")
     s.set_defaults(fn=cmd_list)
+    s = sub.add_parser("remove")
+    s.add_argument("--name", required=True)
+    s.add_argument("--apply", action="store_true")
+    s.set_defaults(fn=cmd_remove)
+    s = sub.add_parser("set-code")
+    s.add_argument("--name", required=True)
+    s.add_argument("--code", required=True)
+    s.add_argument("--apply", action="store_true")
+    s.add_argument("--force", action="store_true")
+    s.set_defaults(fn=cmd_setcode)
     s = sub.add_parser("merge")
     s.add_argument("--into", required=True)
     s.add_argument("--from", dest="src", nargs="+", required=True)
