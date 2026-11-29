@@ -667,14 +667,23 @@ def cmd_clean(a):
         raise SystemExit(f"Папка {cfg.ms_root} не найдена")
     boxes = {"Incoming Invoice Register", "Outgoing Invoice Register", sharepoint.CANCELLED}
     todo, untouched = [], []
+    jobs_ = []
     for top in g.children(root["id"]):
         n = top["name"]
         if "folder" in top and (n in boxes or re.fullmatch(r"Server 20\d\d", n)):
             for c in g.children(top["id"]):
-                d, _ = walk(c, f"{cfg.ms_root}/{n}")
-                todo += d
+                jobs_.append((c, f"{cfg.ms_root}/{n}"))
         else:
             untouched.append(n)
+    print(f"Папок первого уровня для обхода: {len(jobs_)} (идёт обход, это занимает несколько минут)", flush=True)
+    from concurrent.futures import ThreadPoolExecutor
+    done = 0
+    with ThreadPoolExecutor(6) as ex:
+        for d, _ in ex.map(lambda t: walk(*t), jobs_):
+            todo += d
+            done += 1
+            if done % 20 == 0 or done == len(jobs_):
+                print(f"  обработано {done} из {len(jobs_)}", flush=True)
     print("Кто создал найденные элементы:", dict(who))
     print(f"К удалению (создано приложением ERP): {len(todo)}; остаётся, потому что создано людьми или лежит рядом с их файлами: {len(kept)}")
     print("Не затрагивается вообще:", ", ".join(untouched) or "—")

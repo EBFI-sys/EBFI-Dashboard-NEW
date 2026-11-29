@@ -95,7 +95,13 @@ class Graph:
             data, headers["Content-Type"] = raw, content_type or "application/octet-stream"
         elif body is not None:
             data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
-        return self._send(urllib.request.Request(url, data=data, method=method, headers=headers))
+        for attempt in range(6):
+            try:
+                return self._send(urllib.request.Request(url, data=data, method=method, headers=headers))
+            except GraphError as e:
+                if e.status not in (429, 503, 504) or attempt == 5:
+                    raise
+                time.sleep(2 + attempt * 3)  # Microsoft asks to slow down: wait and retry
 
     # ---- drive items
     def drive(self) -> str:
