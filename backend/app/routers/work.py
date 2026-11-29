@@ -197,6 +197,18 @@ def job_dict(job: Job, db: Session, ctx: Context, with_lines: bool = False, mont
     d["files_enabled"] = sharepoint.enabled()
     if month:
         d["view"] = _view(job, lines, month)
+    part = [l for l in lines if l.month == month] if month else lines  # what the month's row shows
+    why = []
+    if any(not l.inspector_id for l in part):
+        why.append("не указан инспектор")
+    if any(not l.no_subcontractor and not float(l.inspector_rate or 0) and not float(l.overtime_inspector or 0) for l in part):
+        why.append("нет ставки инспектора")
+    if any(not float(l.client_rate or 0) for l in part):
+        why.append("нет ставки клиента")
+    if any(not (l.dates_text or "").strip() for l in part):
+        why.append("нет дат")
+    d["incomplete"] = bool(why)
+    d["incomplete_why"] = ", ".join(why)
     _flags(job, d, shut if shut is not None else closes(db),
            users if users is not None else {u.id: u.initials for u in db.scalars(select(User))})
     if with_lines:
@@ -459,7 +471,7 @@ def delete_line(lid: int, db: Session = Depends(get_db), user: User = Depends(ne
 # November) and per inspector (rarely two inspectors work on one job). Managers edit the assignment as a whole;
 # the month lines are rebuilt from its dates. Lines of closed months are never touched.
 COMMON = ("inspector_id", "unit", "currency", "client_rate", "inspector_rate", "inspector_currency", "no_subcontractor",
-          "payment_method_id", "notes")
+          "payment_method_id", "vendor", "notes")
 LAST_ONLY = ("overtime_client", "overtime_inspector", "rko_override_inr")
 
 
@@ -626,7 +638,7 @@ def assignments(job: Job, db: Session, ctx: Context) -> list[dict]:
             "overtime_inspector": float(sum(Decimal(l.overtime_inspector or 0) for l in ls)),
             "no_subcontractor": last.no_subcontractor, "payment_method_id": last.payment_method_id,
             "rko_override_inr": float(last.rko_override_inr) if last.rko_override_inr is not None else None,
-            "notes": last.notes,
+            "notes": last.notes, "vendor": last.vendor,
             "months": [l.month for l in ls], "closed_months": [l.month for l in ls if l.month in ctx.closed],
             "invoiced": any(l.sales_invoice_id for l in ls),
             "amount_client": round(sum(c["amount_currency"] for c in calc), 2),
@@ -879,7 +891,7 @@ def extend_job(jid: int, data: dict, db: Session = Depends(get_db), user: User =
     for i, g in enumerate(grps, start=1):
         last = groups[g]["lines"][-1]
         vals = {k: getattr(last, k) for k in ("inspector_id", "unit", "currency", "client_rate", "inspector_rate",
-                                             "inspector_currency", "no_subcontractor", "payment_method_id")}
+                                             "inspector_currency", "no_subcontractor", "payment_method_id", "vendor")}
         vals["dates_text"] = typed or format_dates(sorted(set(groups[g]["move"])))
         vals["quantity"] = None
         sync_assignment(db, new, i, vals, strict=False, user=user)

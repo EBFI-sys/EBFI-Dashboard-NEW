@@ -702,3 +702,12 @@ td.m-row { display: none; }
 
 .job-chain { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
 .job-chain a { font-weight: 600; }
+
+/* a job that is not filled in completely (no inspector / rate / dates): red until a manager completes it */
+tr.incomplete > td { background: rgba(239, 68, 68, 0.15) !important; }
+tr.incomplete > td:first-child { box-shadow: inset 3px 0 0 #ef4444; }
+tr.incomplete:hover > td { background: rgba(239, 68, 68, 0.24) !important; }
+.pill.bad-pill { background: rgba(239, 68, 68, 0.16); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.45); font-size: 11px; }
+[data-theme="light"] .pill.bad-pill { color: #b91c1c; }
+[data-theme="light"] tr.incomplete > td { background: rgba(239, 68, 68, 0.1) !important; }
+.assign-vendor { font-weight: 400; color: var(--muted, #94a3b8); }

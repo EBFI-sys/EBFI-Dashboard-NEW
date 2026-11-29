@@ -89,6 +89,7 @@ export default function Jobs() {
     {
       key: "status", label: "Статус", mobile: "head", render: (j) => (
         <span className="status-cell"><Pill status={j.status} />
+          {j.incomplete && <span className="pill bad-pill" title={`Заполнена не полностью: ${j.incomplete_why}`}>не заполнена</span>}
           {j.dates_passed && <span className="pill late-pill" title={`Последняя дата ${j.last_date.split("-").reverse().join(".")} прошла — завершите работу`}>даты прошли</span>}
         </span>
       ),
@@ -181,8 +182,8 @@ export default function Jobs() {
             <span className="lrow-right lrow-dates">{j.ds?.length ? compactDates(j.ds) : "—"}</span>
           </div>
         )} onRowClick={(j) => nav(`/jobs/${j.id}`)} onVisible={setVisible}
-          rowClass={(j) => (j.flag ? "late" : undefined)}
-          rowTitle={(j) => j.overdue ? "Месяц закрыт больше суток назад, а работа не завершена"
+          rowClass={(j) => (j.flag ? "late" : j.incomplete ? "incomplete" : undefined)}
+          rowTitle={(j) => j.incomplete && !j.flag ? `Заполнена не полностью: ${j.incomplete_why}` : j.overdue ? "Месяц закрыт больше суток назад, а работа не завершена"
             : j.late_edit_at ? "Закрытый месяц изменён позже суток после закрытия — проверьте в карточке" : undefined}
           loading={loading} empty={loading ? "Загрузка…" : "Работ не найдено."} />
       </section>

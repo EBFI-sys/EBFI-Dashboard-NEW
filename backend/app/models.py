@@ -217,6 +217,7 @@ class JobLine(Base, TimestampMixin, SoftDelete):
     snap_admin: Mapped[Decimal | None] = mapped_column(Rate)
     snap_indian: Mapped[bool | None] = mapped_column(Boolean)
     snap_rko_inr: Mapped[Decimal | None] = mapped_column(Money)
+    vendor: Mapped[str | None] = mapped_column(String(300))  # the site of this inspector when the job runs on several sites; empty = the job's vendor
     notes: Mapped[str | None] = mapped_column(Text)
     job: Mapped[Job] = relationship(back_populates="lines")
 

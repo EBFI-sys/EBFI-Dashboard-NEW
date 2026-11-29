@@ -27,6 +27,7 @@ const A = {
   no_subcontractor: F({ key: "no_subcontractor", label: "Без подрядчика", type: "bool" }),
   payment_method_id: F({ key: "payment_method_id", label: "Метод оплаты инспектору (для РКО)", type: "ref", ref: "payment-methods" }),
   rko_override_inr: F({ key: "rko_override_inr", label: "РКО вручную, ₹", type: "money" }),
+  vendor: F({ key: "vendor", label: "Объект (завод) инспектора — если работа идёт на нескольких объектах", type: "text" }),
   notes: F({ key: "notes", label: "Примечания к инспектору", type: "textarea" }),
 };
 const UNIT: Record<string, string> = { day: "дн.", hour: "ч", ton: "т", lump: "" };
@@ -68,7 +69,7 @@ function Assignment({ job, a, canWrite, canDelete, onSaved }: { job: any; a: any
   return (
     <div className="assign">
       <div className="assign-head">
-        <h3>{a.inspector_name ?? (a.no_subcontractor ? "Без подрядчика" : "Инспектор не указан")}</h3>
+        <h3>{a.inspector_name ?? (a.no_subcontractor ? "Без подрядчика" : "Инспектор не указан")}{a.vendor ? <small className="assign-vendor"> · {a.vendor}</small> : null}</h3>
         {a.closed_months?.length > 0 && <span className="pill mute">закрыт: {a.closed_months.map(monthLabel).join(", ")}</span>}
         {a.invoiced && <span className="pill ok">в инвойсе клиенту</span>}
         <div className="spacer" />
@@ -107,6 +108,7 @@ function Assignment({ job, a, canWrite, canDelete, onSaved }: { job: any; a: any
         {field(A.payment_method_id)}
         {field(A.rko_override_inr)}
         {field(A.no_subcontractor)}
+        {field(A.vendor, " wide")}
         {field(A.notes, " wide")}
         <BusyWarning inspectorIds={[d.inspector_id]} datesText={d.dates_text} excludeJobId={job.id} />
       </div>

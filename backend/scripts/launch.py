@@ -214,10 +214,10 @@ class Plan:
             j["status"] = last["status"]
             vendors = list(dict.fromkeys(l["vendor"] for l in ls if l["vendor"]))
             j["vendor"] = "; ".join(vendors)[:300] or None
+            for l in ls:  # several sites on one job: each inspector's line keeps its own site (invoices print it per line)
+                l["line_vendor"] = l["vendor"] if len(vendors) > 1 else None
             if len(vendors) > 1:
-                for l in ls:
-                    l["note"] = (l["note"] + "\n" if l["note"] else "") + f"Объект: {l['vendor']}"
-                self.notes.append((ls[0]["ref"], j["number"], f"одна работа, несколько объектов ({'; '.join(vendors)[:120]}) — в строках указан объект"))
+                self.notes.append((ls[0]["ref"], j["number"], f"одна работа на нескольких объектах ({'; '.join(vendors)[:120]}) — у каждой строки инспектора свой «Объект»"))
             j["client_job"] = "; ".join(dict.fromkeys(l["client_job"] for l in ls if l["client_job"]))[:120] or None
             j["contact"] = next((l["contact"] for l in ls if l["contact"]), None)
             j["owner"] = next((l["owner"] for l in ls if l["owner"]), None)
@@ -229,10 +229,10 @@ class Plan:
         rate, cost = num(r["rate"]), num(r["cost"])
         if "_fix_client_rate" in r:
             rate = Decimal(str(r["_fix_client_rate"]))
-        dates = norm(r["dates"])
+        dates = norm(r.get("_fix_dates") or r["dates"])
         ds = parse_dates(dates, r["month"]) if dates else []
         if not dates:
-            self.issues.append((ref, jn, "нет дат — в ERP работа без дат не бывает"))
+            self.issues.append((ref, jn, "нет дат — работа без дат в ERP не бывает: укажите дату в decisions.json (fix → dates)"))
         elif not ds:
             self.issues.append((ref, jn, f"даты не распознаны: {dates}"))
         elif any(d.strftime("%Y-%m") != r["month"] for d in ds):
@@ -257,10 +257,10 @@ class Plan:
         if unit == "day" and ds and qty != len(ds) and rate:
             self.issues.append((ref, jn, f"количество {qty} не равно числу дат {len(ds)}"))
         ot_i = num(r["ot_insp"]) + Decimal(str(r.get("_fix_overtime_inspector", 0)))
-        if not cost and not ot_i and r["_insp"] and rate:
-            self.notes.append((ref, jn, "ставка инспектору пустая — загружено «без подрядчика»"))
+        if not cost and not ot_i and rate:
+            self.issues.append((ref, jn, "нет ставки инспектору — загружено как есть, работа будет красной до заполнения менеджером"))
         if not r["_insp"]:
-            self.issues.append((ref, jn, "не указан инспектор"))
+            self.issues.append((ref, jn, "не указан инспектор — загружено как есть, работа будет красной до заполнения"))
         owner = OWNER.get(norm(r["owner"]))
         if not owner:
             self.issues.append((ref, jn, f"«Чья» не распознано: {norm(r['owner']) or 'пусто'}"))
@@ -279,7 +279,7 @@ class Plan:
             job["grps"].append(grp)
         grp["lines"].append(dict(
             ref=ref, row=r["row"], month=r["month"], inspector=r["_insp"], dates=dates or None, qty=qty, unit=unit, cur=cur,
-            rate=rate, cost=cost, ot_c=num(r["ot_client"]), ot_i=ot_i, no_sub=not cost and not ot_i,
+            rate=rate, cost=cost, ot_c=num(r["ot_client"]), ot_i=ot_i, no_sub=False,  # an empty inspector rate is loaded as it is: the job shows red until a manager fills it in
             status=status, vendor=r["_vendor"], client_job=norm(r["client_job"]), contact=norm(r["contact"])[:120],
             owner=owner, country=clean_country(r["country"]) or norm(r["country"]).strip(" ."),
             note=r["_insp_note"] if r["_insp_note"] else (None if r["_insp"] else "Инспектор в таблице не указан"),
@@ -342,7 +342,7 @@ def apply_plan(db, p: Plan, fx: dict) -> dict:
                 db.add(JobLine(job_id=job.id, month=l["month"], grp=g["n"], inspector_id=ins[l["inspector"]].id if l["inspector"] else None,
                                dates_text=(l["dates"] or "")[:300] or None, quantity=l["qty"], unit=l["unit"], currency=l["cur"],
                                client_rate=l["rate"], inspector_rate=l["cost"], overtime_client=l["ot_c"], overtime_inspector=l["ot_i"],
-                               no_subcontractor=l["no_sub"], notes=l["note"]))
+                               no_subcontractor=l["no_sub"], vendor=(l.get("line_vendor") or None) and l["line_vendor"][:300], notes=l["note"]))
                 st["lines"] += 1
         st["jobs"] += 1
     db.flush()
@@ -370,6 +370,9 @@ def compare(db, p: Plan) -> list[list]:
     """Row by row: what the ERP computes against what the sheet shows (net profit and cash in). Also checks, per client,
     that the Indian / WHT flags in the directory agree with the way the sheet taxed that client's rows."""
     ctx = calc.Context(db)
+    for cur, cnt in p.fx_seen.items():  # the check is made at the rates the sheet used, not at the ERP's own
+        for m in {l.month for l in db.scalars(select(JobLine))}:
+            ctx.rates[(m, cur)] = Decimal(str(cnt.most_common(1)[0][0]))
     where = {}
     for j in p.jobs.values():
         for g in j["grps"]:
@@ -414,6 +417,8 @@ def write_report(path: str, p: Plan, tot: dict, sheet_tot: dict, stats: dict, di
             sv = s.get(k)
             ws.append([m, k, round(x, 2), sv, round(x - sv, 2) if sv is not None else None])
     ws.append([])
+    ws.append(["", "Чистая прибыль: разница ERP и таблицы при ОДИНАКОВЫХ курсах (только строки из листа «Расхождения по строкам»)", round(sum(r[6] for r in diffs), 2)])
+    ws.append(["", "Строка «ERP» выше посчитана по курсам, которые сейчас стоят в ERP, поэтому с таблицей (её курсы 94 и 110) она может отличаться"])
     for k, v in stats.items():
         ws.append(["", k, v])
     w2 = wb.create_sheet("Проблемы")

@@ -185,7 +185,7 @@ def items_of(db: Session, inv: SalesInvoice, rule: Rule, line_ids: list[int] | N
     for l in lines:
         j = l.job
         dates = parse_dates(l.dates_text, l.month)
-        base = {"job": j.job_number, "country": j.country or "", "vendor": j.vendor or "", "inspector": insp.get(l.inspector_id, ""),
+        base = {"job": j.job_number, "country": j.country or "", "vendor": l.vendor or j.vendor or "", "inspector": insp.get(l.inspector_id, ""),
                 "coordinator": j.client_contact or "", "client_ref": j.client_job_number or "", "end_client": _final_client(j),
                 "dates": format_dates(dates) if dates else (l.dates_text or ""), "month": l.month,
                 "service": j.service_type or "Inspection", "equipment": j.equipment or j.cargo or "",

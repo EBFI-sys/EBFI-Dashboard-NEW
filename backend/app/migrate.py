@@ -20,6 +20,7 @@ STEPS = [
     "ALTER TABLE clients ADD COLUMN IF NOT EXISTS job_code VARCHAR(4)",
     "ALTER TABLE requests ADD COLUMN IF NOT EXISTS inspector_ids JSON",
     "ALTER TABLE job_lines ADD COLUMN IF NOT EXISTS grp INTEGER",
+    "ALTER TABLE job_lines ADD COLUMN IF NOT EXISTS vendor VARCHAR(300)",
     "ALTER TABLE job_lines ADD COLUMN IF NOT EXISTS inspector_currency VARCHAR(3)",
     "ALTER TABLE job_lines ADD COLUMN IF NOT EXISTS snap_fx_insp NUMERIC(12, 4)",
     # one group per inspector on a job (older data had one line per inspector and month)
