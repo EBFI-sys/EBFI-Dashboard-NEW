@@ -86,6 +86,8 @@ class Graph:
             raise GraphError(e.code, msg or "ошибка Microsoft Graph") from None
         except urllib.error.URLError as e:
             raise GraphError(0, f"нет связи с Microsoft: {e.reason}") from None
+        except OSError as e:  # read timeout in the middle of a response (TimeoutError, connection reset)
+            raise GraphError(0, f"нет связи с Microsoft: {e}") from None
 
     def call(self, method: str, path: str, body=None, raw: bytes | None = None, content_type: str | None = None) -> dict:
         url = path if path.startswith("https://") else GRAPH + path
@@ -99,7 +101,8 @@ class Graph:
             try:
                 return self._send(urllib.request.Request(url, data=data, method=method, headers=headers))
             except GraphError as e:
-                if e.status not in (429, 503, 504) or attempt == 5:
+                retry = e.status in (429, 503, 504) or (e.status == 0 and method == "GET")
+                if not retry or attempt == 5:
                     raise
                 time.sleep(2 + attempt * 3)  # Microsoft asks to slow down: wait and retry
 

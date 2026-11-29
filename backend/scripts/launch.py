@@ -678,7 +678,7 @@ def cmd_clean(a):
     print(f"Папок первого уровня для обхода: {len(jobs_)} (идёт обход, это занимает несколько минут)", flush=True)
     from concurrent.futures import ThreadPoolExecutor
     done = 0
-    with ThreadPoolExecutor(6) as ex:
+    with ThreadPoolExecutor(4) as ex:
         for d, _ in ex.map(lambda t: walk(*t), jobs_):
             todo += d
             done += 1
