@@ -469,6 +469,15 @@ def cmd_load(a):
     upgrade(engine)
     with SessionLocal() as db:
         p = Plan(db, rows, dec)
+        floors = {}
+        for path in a.queue_from or []:  # numbers already used in other sheets (December): the queues must not give them out again
+            for x in openpyxl.load_workbook(path, data_only=True, read_only=True).worksheets:
+                for row in x.iter_rows(values_only=True):
+                    m = NUM.match(norm(row[2]).rstrip(",")) if len(row) > 2 else None
+                    if m:
+                        floors[(m[1], m[2])] = max(floors.get((m[1], m[2]), 0), int(m[3]))
+        for k, v in floors.items():
+            p.seq[k] = max(p.seq.get(k, 0), v)
         sheet_tot = sheet_totals(p.rows)
         before = db.scalar(text("select count(*) from jobs"))
         if a.apply and before:
@@ -620,6 +629,7 @@ def main():
     s.add_argument("--nov")
     s.add_argument("--dec")
     s.add_argument("--decisions", default="/data/import/decisions.json")
+    s.add_argument("--queue-from", nargs="*", help="книги (например декабрь), чьи номера работ очередь не должна выдавать повторно")
     s.add_argument("--apply", action="store_true")
     s.add_argument("--out", default="/tmp/launch-report.xlsx")
     s.add_argument("--upload", action="store_true", default=True)
