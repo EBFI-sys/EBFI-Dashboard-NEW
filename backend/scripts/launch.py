@@ -589,6 +589,13 @@ def cmd_folders(a):
                 state = "название отличается"
             summary[state] += 1
             rows.append([j.job_number, state, "; ".join(h["name"] for h in hit), std])
+            if a.apply and len(hit) > 1 and cf:
+                # several old folders (one per month of a monthly job): a new folder for this month, linked to the job
+                item = next((h for h in hit if h["name"] == std), None) or g.folder(cf["id"], std)
+                for sub in sharepoint.JOB_SUBFOLDERS:
+                    g.folder(item["id"], sub)
+                j.sp_folder_id, j.sp_folder_url, j.sp_error = item["id"], item.get("webUrl"), None
+                summary["создана новая папка (несколько старых)"] += 1
             if a.apply and state in ("нет папки клиента", "нет папки работы", "название отличается", "совпадает") and len(hit) <= 1:
                 if state == "название отличается" and a.rename and j.job_number not in (a.skip or []):
                     g.update(hit[0]["id"], name=std)

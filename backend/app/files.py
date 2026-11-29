@@ -17,17 +17,26 @@ def _first_name(name: str | None) -> str:
     return (name or "").split()[0] if name else ""
 
 
+def _contact_first(name: str | None) -> str:
+    """First name of the client's manager: «Anamika Badgujar» -> Anamika, «Phalsamkar, Kunal» -> Kunal."""
+    n = (name or "").strip()
+    if "," in n:
+        n = n.split(",", 1)[1].strip()
+    return n.split()[0] if n else ""
+
+
 def job_folder_name(job: Job, db: Session) -> str:
-    """«26.29-43 - Л - Swaminath - Germany - 17,18,19,20.11.2026»: number, coordinator (the «Чья» initials of the job's owner),
-    inspector(s), country, dates. Empty parts are left out."""
+    """«26.29-43 - Vignesh - LR - Yurii - Germany - 17,18,19,20.11»: number, the client's manager, coordinator (the «Чья»
+    initials of the job's owner), inspector(s), country, dates without the year. Empty parts are left out."""
     lines = [l for l in job.lines if not l.deleted]
     ids = list(dict.fromkeys(l.inspector_id for l in lines if l.inspector_id))
     names = {i.id: i.name for i in db.scalars(select(Inspector).where(Inspector.id.in_(ids)))} if ids else {}
     who = " & ".join(_first_name(names.get(i)) for i in ids if names.get(i))
     owner = db.get(User, job.owner_id) if job.owner_id else None
     dates = sorted({d for l in lines for d in parse_dates(l.dates_text, l.month)})
-    when = format_dates(dates) if dates else ""
-    return sp.clean(" - ".join(x for x in (job.job_number, (owner.initials or "") if owner else "", who, job.country or "", when) if x))
+    when = re.sub(r"\.\d{4}", "", format_dates(dates)) if dates else ""
+    parts = (job.job_number, _contact_first(job.client_contact), (owner.initials or "") if owner else "", who, job.country or "", when)
+    return sp.clean(" - ".join(x for x in parts if x))
 
 
 def _client_folder(g: "sp.Graph", job: Job, db: Session) -> dict:
