@@ -719,6 +719,181 @@ def cmd_clean(a):
     print(f"Удалено: {len(todo)} (в корзине OneDrive, восстановить можно 93 дня)")
 
 
+def cmd_audit(a):
+    """The Google workbook as it is now against what the ERP holds right now (after the managers' edits): which jobs differ
+    and why the net profit differs — FX, WHT, EUR rows, edited data, jobs that are on one side only. Reads only."""
+    rows = read_rows(a.nov, "nov")
+    month = rows[0]["month"]
+    with SessionLocal() as db:
+        p = Plan(db, rows, {})
+        ctx = calc.Context(db)
+        actual_rates = dict(ctx.rates)
+        sheet_rate = {cur: Decimal(str(cnt.most_common(1)[0][0])) for cur, cnt in p.fx_seen.items()}
+        names = {i.id: i.name for i in db.scalars(select(Inspector))}
+
+        def run(job, lines, rates):
+            ctx.rates.clear()
+            ctx.rates.update(actual_rates)
+            for cur, r in rates.items():
+                ctx.rates[(month, cur)] = Decimal(str(r))
+            t = dict(base=0.0, net=0.0, cash=0.0, wht=0.0, md=0.0)
+            for ln in lines:
+                c = calc.compute_line(ln, job, ctx)
+                t["base"] += c.get("base_inr") or 0
+                t["net"] += c.get("net_inr") or 0
+                t["cash"] += c.get("cash_in_inr") or 0
+                t["wht"] += c.get("wht_inr") or 0
+                t["md"] += c["man_days"]
+            ctx.rates.clear()
+            ctx.rates.update(actual_rates)
+            return t
+
+        S = {}
+        for jn, j in p.jobs.items():
+            ls = [l for g in j["grps"] for l in g["lines"] if l["month"] == month]
+            if ls:
+                fx = next((float(l["sheet"]["fx"]) for l in ls if l["sheet"]["fx"]), None)
+                S[jn] = dict(client=j["client"], net=sum(float(l["sheet"]["net"]) for l in ls), income=sum(float(l["sheet"]["income"]) for l in ls),
+                             amount=sum(float(l["qty"] * l["rate"] + l["ot_c"]) for l in ls), cost=sum(float(l["qty"] * l["cost"] + l["ot_i"]) for l in ls),
+                             cur={l["cur"] for l in ls}, insp={l["inspector"] or "—" for l in ls}, status={l["status"] for l in ls}, fx=fx,
+                             dates={d for l in ls if l["dates"] for d in parse_dates(l["dates"], month)})
+        jobs = {j.job_number: j for j in db.scalars(select(Job).where(Job.deleted.is_(False)))}
+        D, other_months = {}, defaultdict(list)
+        for jn, job in jobs.items():
+            ls = [l for l in job.lines if not l.deleted and l.month == month]
+            if ls:
+                D[jn] = dict(job=job, lines=ls)
+            other_months[jn] = [l for l in job.lines if not l.deleted and l.month != month]
+        res, changed, only_s, only_d = [], [], [], []
+        tot = Counter()
+        sheet_base = 0.0
+        for jn, sj in sorted(S.items()):
+            sheet_base += sj["amount"] * (sj["fx"] or float(sheet_rate.get(next(iter(sj["cur"])), 1)))
+            if jn not in D:
+                only_s.append([jn, sj["client"], sj["net"], "в ERP работы нет (или нет строк за месяц)"])
+                tot["Работы, которых нет в ERP (минус их прибыль по таблице)"] -= sj["net"]
+                continue
+            job, ls = D[jn]["job"], D[jn]["lines"]
+            curs = {x for l in ls for x in (l.currency, l.inspector_currency or l.currency)}
+            row_fx = {c: (sj["fx"] if sj["fx"] else sheet_rate.get(c, 1)) for c in curs}
+            n_row, n_sh, n_act = run(job, ls, row_fx), run(job, ls, sheet_rate), run(job, ls, {})
+            wht = -n_row["wht"]
+            other = n_row["net"] - sj["net"] - wht
+            eur = n_sh["net"] - n_row["net"]
+            fxd = n_act["net"] - n_sh["net"]
+            dts = {d for l in ls for d in parse_dates(l.dates_text, l.month)}
+            diffs = []
+            amount = sum(float(Decimal(l.quantity or 0) * Decimal(l.client_rate or 0) + Decimal(l.overtime_client or 0)) for l in ls)
+            cost = sum(float(Decimal(l.quantity or 0) * Decimal(l.inspector_rate or 0) + Decimal(l.overtime_inspector or 0)) for l in ls)
+            if abs(amount - sj["amount"]) > 0.005:
+                diffs.append(f"сумма клиенту: таблица {sj['amount']:,.2f} / ERP {amount:,.2f}")
+            if abs(cost - sj["cost"]) > 0.005:
+                diffs.append(f"подряд: таблица {sj['cost']:,.2f} / ERP {cost:,.2f}")
+            if dts != sj["dates"]:
+                diffs.append(f"даты: таблица {format_dates(sorted(sj['dates'])) or '—'} / ERP {format_dates(sorted(dts)) or '—'}")
+            if {l.currency for l in ls} != sj["cur"]:
+                diffs.append(f"валюта: таблица {sorted(sj['cur'])} / ERP {sorted({l.currency for l in ls})}")
+            if {names.get(l.inspector_id, "—") for l in ls} != sj["insp"]:
+                diffs.append(f"инспектор: таблица {sorted(sj['insp'])} / ERP {sorted({names.get(l.inspector_id, '—') for l in ls})}")
+            if diffs:
+                changed.append([jn, sj["client"], "; ".join(diffs), round(n_act["net"] - sj["net"], 2)])
+            res.append([jn, sj["client"], round(sj["net"], 2), round(n_act["net"], 2), round(n_act["net"] - sj["net"], 2), round(other, 2), round(wht, 2),
+                        round(eur, 2), round(fxd, 2), "; ".join(diffs)])
+            tot["Прибыль по таблице (работы, которые есть и там и там)"] += sj["net"]
+            tot["Правки данных и прочее (суммы, даты, подряд, РКО)"] += other
+            tot["Удержание WHT 5% (Катар, Оман): таблица его не вычитает"] += wht
+            tot["EUR-строки: в таблице стоял курс USD, в ERP курс EUR"] += eur
+            tot["Разница курсов месяца (курс в ERP и курс в таблице)"] += fxd
+        for jn, dj in sorted(D.items()):
+            if jn not in S:
+                n_act = run(dj["job"], dj["lines"], {})
+                only_d.append([jn, dj["job"].client.name, round(n_act["net"], 2), "в таблице работы нет"])
+                tot["Работы только в ERP (их прибыль в ERP)"] += n_act["net"]
+        allD = Counter()
+        for jn, dj in D.items():
+            t = run(dj["job"], dj["lines"], {})
+            for k, v in t.items():
+                allD[k] += v
+        sheet_net = sum(x["net"] for x in S.values())
+        sheet_income = sum(x["income"] for x in S.values())
+        usd = float(actual_rates.get((month, "USD"), 0)) or None
+        dec_t = Counter()
+        for jn, ls in other_months.items():
+            if ls:
+                ctx.rates.clear()
+                ctx.rates.update(actual_rates)
+                for ln in ls:
+                    c = calc.compute_line(ln, jobs[jn], ctx)
+                    dec_t["lines"] += 1
+                    dec_t["base"] += c.get("base_inr") or 0
+                    dec_t["net"] += c.get("net_inr") or 0
+                    dec_t["md"] += c["man_days"]
+                    dec_t[ln.month] += 1
+    erp_net = allD["net"]
+    wf = [["Прибыль по таблице, всего (в ₹, по курсам таблицы)", round(sheet_net, 2)]]
+    keys = ["Правки данных и прочее (суммы, даты, подряд, РКО)", "Удержание WHT 5% (Катар, Оман): таблица его не вычитает",
+            "EUR-строки: в таблице стоял курс USD, в ERP курс EUR", "Разница курсов месяца (курс в ERP и курс в таблице)",
+            "Работы, которых нет в ERP (минус их прибыль по таблице)", "Работы только в ERP (их прибыль в ERP)"]
+    for k in keys:
+        wf.append([k, round(tot[k], 2)])
+    wf.append(["= Прибыль в ERP за месяц (по курсам ERP)", round(erp_net, 2)])
+    check = sheet_net + sum(tot[k] for k in keys)
+    print(f"СВЕРКА ТАБЛИЦЫ И ERP за {month} (ничего не изменено)")
+    print(f"  Таблица: выручка (база) {sheet_base:,.0f} ₹, приход на р/с {sheet_income:,.0f} ₹, чистая прибыль {sheet_net:,.0f} ₹; курсы таблицы: "
+          + ", ".join(f"{c} {r}" for c, r in sheet_rate.items()))
+    print(f"  ERP:     выручка (база) {allD['base']:,.0f} ₹, приход на р/с {allD['cash']:,.0f} ₹, чистая прибыль {erp_net:,.0f} ₹, дней {allD['md']:g}; курсы ERP: "
+          + ", ".join(f"{c} {actual_rates.get((month, c))}" for c in sheet_rate))
+    if usd:
+        print(f"  В долларах по курсу ERP ({usd}): выручка ${allD['base'] / usd:,.0f}, чистая прибыль ${erp_net / usd:,.0f}")
+    print("  Из чего складывается разница по чистой прибыли:")
+    for k, v in wf:
+        print(f"    {v:>16,.0f}  {k}")
+    print(f"    (проверка суммы: {check:,.0f} против {erp_net:,.0f}: {'сходится' if abs(check - erp_net) < 1 else 'НЕ СХОДИТСЯ'})")
+    if dec_t:
+        months = ", ".join(f"{m}: {n}" for m, n in dec_t.items() if re.match(r"\d{4}-\d\d$", m))
+        print(f"  В ERP есть строки других месяцев ({months}): выручка {dec_t['base']:,.0f} ₹, чистая {dec_t['net']:,.0f} ₹, дней {dec_t['md']:g}. "
+              "В плитках дашборда с периодом «Все» они прибавляются к ноябрю.")
+    print(f"  Работ только в таблице: {len(only_s)}; только в ERP: {len(only_d)}; с изменёнными данными: {len(changed)}")
+    for r in only_s:
+        print("   только в таблице |", *r, sep=" ")
+    for r in only_d:
+        print("   только в ERP     |", *r, sep=" ")
+    for r in changed:
+        print("   изменено         |", *r, sep=" ")
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Итог"
+    ws.append(["Из чего складывается разница по чистой прибыли, ₹", ""])
+    for r in wf:
+        ws.append(r)
+    ws.append([])
+    ws.append(["Таблица: выручка (база)", round(sheet_base, 2)])
+    ws.append(["Таблица: приход на р/с", round(sheet_income, 2)])
+    ws.append(["ERP: выручка (база)", round(allD["base"], 2)])
+    ws.append(["ERP: приход на р/с", round(allD["cash"], 2)])
+    w2 = wb.create_sheet("По работам")
+    w2.append(["Работа", "Клиент", "Чистая таблица", "Чистая ERP", "Разница", "Правки и прочее", "WHT", "EUR-курс", "Курсы месяца", "Что изменено в данных"])
+    for r in res:
+        w2.append(r)
+    for title, data in (("Только в таблице", only_s), ("Только в ERP", only_d), ("Изменено в данных", changed)):
+        w = wb.create_sheet(title)
+        w.append(["Работа", "Клиент", "Прибыль / что изменено", "Прибыль / разница"])
+        for r in data:
+            w.append(r)
+    for sh in wb:
+        for col in sh.columns:
+            sh.column_dimensions[col[0].column_letter].width = min(70, max(10, max(len(str(c.value or "")) for c in col) + 2))
+    wb.save(a.out)
+    print("  подробно:", a.out)
+    if sharepoint.enabled():
+        try:
+            g = sharepoint.graph()
+            folder = g.path_folder("Launch")
+            print("  в OneDrive:", g.upload(folder["id"], os.path.basename(a.out), open(a.out, "rb").read(), None, conflict="replace").get("webUrl"))
+        except Exception as e:  # noqa: BLE001
+            print("  не загружено в OneDrive:", e)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -742,6 +917,10 @@ def main():
     s.add_argument("--skip", nargs="*", help="номера работ, чьи папки при --rename оставить с прежним названием (они только привяжутся)")
     s.add_argument("--out", default="/tmp/launch-folders.xlsx")
     s.set_defaults(fn=cmd_folders)
+    s = sub.add_parser("audit")
+    s.add_argument("--nov", required=True)
+    s.add_argument("--out", default="/tmp/audit-nov.xlsx")
+    s.set_defaults(fn=cmd_audit)
     s = sub.add_parser("clean-onedrive")
     s.add_argument("--apply", action="store_true")
     s.add_argument("--expect", type=int, help="сколько элементов вы видели в сухом прогоне; без совпадения удаление не начнётся")
